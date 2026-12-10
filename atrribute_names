@@ -1,0 +1,46 @@
+##ALKIS_study_area_final
+oid_1
+aktualit
+nutzart
+bez
+name
+flaeche
+flestkennz
+idflurst
+land
+gemarkung
+flur
+flurstnr
+gmdschl
+regbezirk
+kreis
+gemeinde
+lagebeztxt
+tntxt
+SHAPE_Length
+SHAPE_Area
+
+
+##Report_form
+parcel_id
+parcel_use
+gemarkung
+n_parcel
+Note: in ALKIS this parcel is not a vineyard (Rebfläche). Please check your point.
+No vineyard parcel found at this point (needs internet). Please check your point.
+What is the pruning status?
+Note
+Review status
+Review note
+reviewer
+review date
+processed
+duplicate
+alert
+created_user
+created_date
+last_edited_user
+last_edited_date
+gemeinde
+parcel_area
+lage
