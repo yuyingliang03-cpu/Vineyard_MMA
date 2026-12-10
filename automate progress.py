@@ -48,8 +48,9 @@ SENDER    = "vineyard-monitor@example.org"  ## put real email here ##
 
 
 # must match the choice names in the form
-PROPER, UNPRUNED_Y1, DRIESCHE, INFESTED, FALLOW, ALT_USE = (
-    "proper", "unpruned_y1", "driesche", "infested", "fallow", "alt_use")
+#no INFESTED, thats removed now
+PROPER, UNPRUNED_Y1, DRIESCHE, FALLOW, ALT_USE = (
+    "proper", "unpruned_y1", "driesche", "fallow", "alt_use")
 UNPRUNED = (UNPRUNED_Y1, DRIESCHE)
 ALERTS = ("ALERT_IMMEDIATE", "ALERT_DRIESCHE", "ALERT_MONITOR")
 
@@ -72,19 +73,18 @@ def map_status(v):
         return None
     if v in STATUS_MAP:
         return STATUS_MAP[v]
-    if v in (PROPER, UNPRUNED_Y1, DRIESCHE, INFESTED, FALLOW, ALT_USE):
+    if v in (PROPER, UNPRUNED_Y1, DRIESCHE, FALLOW, ALT_USE):
         return v
     unknown_values.add(v)
     return None
 
 #rules
+#no INFESTED, thats removed now
 def decide_status(records):
     records = sorted((r for r in records if r[0] is not None), key=lambda r: r[0])
     if not records:
         return None, "NO_DATA"
     last_dt, last_status = records[-1]
-    if last_status == INFESTED:
-        return INFESTED, "ALERT_IMMEDIATE"
     if last_status in (PROPER, FALLOW, ALT_USE):
         return last_status, "NONE"
     if last_status in UNPRUNED:
@@ -129,6 +129,7 @@ def make_email(row):
         % (row.get(F_PARCEL), row["status_calc"], row["alert_calc"], row.get(F_USER), row.get(F_DATE)))
     return msg
 
+#email sending
 def send(msg):
     if DRY_RUN or not SMTP_HOST:
         print("[DRY RUN] email content:")
