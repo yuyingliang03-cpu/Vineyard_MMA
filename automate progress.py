@@ -1,144 +1,155 @@
 #conect to geoportal
 from arcgis.gis import GIS
 gis = GIS("home")
-print("Portal:", gis.url)
-print("User:", gis.users.me.username)
+print("Portal:", gis.url, "| User:", gis.users.me.username)
 
-#access the survey
+
+##layers reading##
 SURVEY_ITEM_ID = "4b95fe1a695f42e18c7e733e38cb1079"
-survey = gis.content.get(SURVEY_ITEM_ID)
-print(survey.title, "|", survey.type)
+ALKIS_TITLE = "ALKIS_study_area_final"
 
-#access the feature service
-svc = survey.related_items("Survey2Service", "forward")[0]
-layer = svc.layers[0]
-print("Layer URL:", svc.url)
+layer = gis.content.get(SURVEY_ITEM_ID).related_items("Survey2Service", "forward")[0].layers[0]
+hits = gis.content.search('title:"%s"' % ALKIS_TITLE, item_type="Feature Service")
+assert hits, "ALKIS layer not found: check ALKIS_TITLE"
+alkis_layer = hits[0].layers[0]
 
-#check the available firels
-print([f["name"] for f in layer.properties.fields])
+df = layer.query(where="1=1", out_fields="*", as_df=True)
+alk = alkis_layer.query(where="1=1", out_fields="flstkennz,gemarkung,flurstnr,lagebeztxt",
+                        return_geometry=False, as_df=True).drop_duplicates("flstkennz").set_index("flstkennz")
+print(len(df), "survey records |", len(alk), "ALKIS parcels")
+print({f["name"]: f["type"] for f in layer.properties.fields if f["name"] in ("processed", "alert")})
 
-#retrieve the data
-df = layer.query(
-    where="1=1",
-    out_fields="*",
-    as_df=True
-)
-print(len(df), "records")
-df.head()
 
-import os, smtplib
+##internet connection test
+import socket
+HOST, PORT = "imm-smtp.hs-karlsruhe.de", 25
+try:
+    socket.create_connection((HOST,PORT), timeout=8).close()
+    print("Connected!")
+except Exception as e:
+    print("Disconnected.", e)
+
+
+##email object
+import smtplib
 import pandas as pd
-from datetime import datetime, timezone
 from email.message import EmailMessage
 
-#setting---------need to check again!!!!!!
-F_ID     = "globalid"
-F_PARCEL = "pruning_status"
-F_STATUS = "pruning_status"
-F_DATE   = "report_date"
-F_USER   = "created_user"
-F_USE    = "parcel_use"
-AUTHORITY_EMAILS = ["Youremail@example.org"]   ## put real email here ## 
-DRY_RUN   = True
-SMTP_HOST = ""
-SMTP_PORT = 587
-SMTP_USER = ""
-SMTP_PASS = ""
-SENDER    = "vineyard-monitor@example.org"  ## put real email here ## 
+HOST, PORT = "imm-smtp.hs-karlsruhe.de", 25
+USER = ""
+SENDER = "liyu1006@h-ka.de"
+TO = "yuying@dcgs.de"
+##if not working we need to use a school email also
 
+m = EmailMessage()
+m["From"], m["To"], m["Subject"] = SENDER, TO, "Test from note book"
+m.set_content("If you read this, sending part is working.")
 
-# must match the choice names in the form
-#no INFESTED, thats removed now
-PROPER, UNPRUNED_Y1, DRIESCHE, FALLOW, ALT_USE = (
-    "proper", "unpruned_y1", "driesche", "fallow", "alt_use")
-UNPRUNED = (UNPRUNED_Y1, DRIESCHE)
-ALERTS = ("ALERT_IMMEDIATE", "ALERT_DRIESCHE", "ALERT_MONITOR")
-
-def to_dt(v):
-    if v is None or (not isinstance(v, (list, dict)) and pd.isna(v)):
-        return None
-    if isinstance(v, pd.Timestamp):
-        return v.to_pydatetime().replace(tzinfo=None)
-    if isinstance(v, datetime):
-        return v.replace(tzinfo=None)
-    if isinstance(v, (int, float)):
-        return datetime.fromtimestamp(v / 1000, tz=timezone.utc).replace(tzinfo=None)
-    try:
-        return datetime.strptime(str(v)[:10], "%Y-%m-%d")
-    except ValueError:
-        return None
-
-def map_status(v):
-    if v is None or pd.isna(v):
-        return None
-    if v in STATUS_MAP:
-        return STATUS_MAP[v]
-    if v in (PROPER, UNPRUNED_Y1, DRIESCHE, FALLOW, ALT_USE):
-        return v
-    unknown_values.add(v)
-    return None
-
-#rules
-#no INFESTED, thats removed now
-def decide_status(records):
-    records = sorted((r for r in records if r[0] is not None), key=lambda r: r[0])
-    if not records:
-        return None, "NO_DATA"
-    last_dt, last_status = records[-1]
-    if last_status in (PROPER, FALLOW, ALT_USE):
-        return last_status, "NONE"
-    if last_status in UNPRUNED:
-        years = {d.year for d, s in records if s in UNPRUNED}
-        if last_status == DRIESCHE or (last_dt.year - 1) in years:
-            return DRIESCHE, "ALERT_DRIESCHE"
-        return UNPRUNED_Y1, "ALERT_MONITOR"
-    return last_status, "NONE"
-
-def add_alerts(df):
-    statuses, alerts = [], []
-    for _, row in df.iterrows():
-        this_dt = to_dt(row[F_DATE])
-        parcel = row[F_PARCEL] if F_PARCEL in df.columns else None
-        if parcel is None or pd.isna(parcel) or parcel == "":
-            recs = [(this_dt, row[F_STATUS])]
-        else:
-            same = df[df[F_PARCEL] == parcel]
-            recs = []
-            for _, r in same.iterrows():
-                d = to_dt(r[F_DATE])
-                if d is not None and this_dt is not None and d <= this_dt:
-                    recs.append((d, r[F_STATUS]))
-        s, a = decide_status(recs)
-        statuses.append(s)
-        alerts.append(a)
-    df["status_calc"] = statuses
-    df["alert_calc"] = alerts
-    df["check_flag"] = flags
-    if unknown_values:
-        print(" unmapped status values:", unknown_values)
-    return df
-
-#create email
-def make_email(row):
-    msg = EmailMessage()
-    msg["From"] = SENDER
-    msg["To"] = ", ".join(AUTHORITY_EMAILS)
-    msg["Subject"] = "[%s] Vineyard report %s" % (row["alert_calc"], row.get(F_PARCEL))
-    msg.set_content(
-        "A new report was submitted.\n\nParcel: %s\nStatus: %s\nAlert: %s\nSubmitted by: %s\nDate: %s\n"
-        % (row.get(F_PARCEL), row["status_calc"], row["alert_calc"], row.get(F_USER), row.get(F_DATE)))
-    return msg
-
-#email sending
-def send(msg):
-    if DRY_RUN or not SMTP_HOST:
-        print("[DRY RUN] email content:")
-        print("Subject:", msg["Subject"], "| To:", msg["To"])
-        print(msg.get_content())
-        return
-    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as s:
+Conn = smtplib.SMTP_SSL if PORT == 465 else smtplib.SMTP
+with Conn(HOST, PORT, timeout=20) as s:
+    s.ehlo()
+    if Conn is smtplib.SMTP and s.has_extn("starttls"):
         s.starttls()
-        if SMTP_USER:
-            s.login(SMTP_USER, SMTP_PASS)
-        s.send_message(msg)
-    print("sent:", msg["Subject"])
+        s.ehlo()
+    if USER:
+        s.login(USER, getpass.getpass("SMTP password: "))
+    s.send_message(m)
+print("sent")
+## !!!! if it's working, change or OBJECT into - STMP["object"] !!!! ##
+
+
+
+##position setting##
+F_PARCEL, F_STATUS, F_DATE = "parcel_id", "pruning_status", "report_date"
+F_USER, F_ROLE, F_USE, F_ID = "created_user", "is_authority", "parcel_use", "globalid"
+AUTHORITY_EMAILS = ["authority@example.org"]
+USER_EMAILS = {}
+SEND_EMAIL = False                # False = email print only
+WRITE_BACK = False                # True = writ back "processed / alert" to the report layer
+DONE = 1                          # processed's "done" value（text need to change to "yes"）
+SMTP = dict(host="", port=587, user="", password="", sender="vineyard-monitor@example.org")
+
+CODE = {"pruned": "proper", "unpruned_1y": "unpruned_y1", "unpruned_2y": "driesche",
+        "fallow_removed": "fallow", "fallow_other_use": "alt_use", "new_status": "new_status"}
+ALERT = {"unpruned_y1": "ALERT_MONITOR", "driesche": "ALERT_DRIESCHE", "new_status": "ALERT_REVIEW"}
+
+
+
+##rules setting
+def current_status(hist):
+    d, s = hist[-1]
+    if s == "unpruned_y1" and any(c in ("unpruned_y1", "driesche") and x.year == d.year - 1 for x, c in hist):
+        return "driesche"
+    return s
+
+df = df.sort_values(F_DATE)
+df["code"] = df[F_STATUS].map(CODE)
+df["role"] = df[F_ROLE].astype(str).str.lower().isin(["yes", "true", "1"]).map({True: "authority", False: "winegrower"})
+calc = {}
+for _, g in df.groupby(df[F_PARCEL].fillna(df[F_ID])):
+    hist, prev = [], None
+    for i, r in g.iterrows():
+        hist.append((r[F_DATE], r["code"]))
+        calc[i] = (current_status(hist), prev)
+        prev = calc[i][0]
+df["status_calc"] = [calc[i][0] for i in df.index]
+df["prev_status"] = [calc[i][1] for i in df.index]
+
+
+##recipinets and email setting
+def email_of(user):
+    if user in USER_EMAILS:
+        return USER_EMAILS[user]
+    try:
+        return gis.users.get(user).email
+    except Exception:
+        return None
+
+#notice Grower after Authority submitted；notice Authority after Growers submitted
+def recipients(r):
+    if r["role"] == "authority":
+        users = df[(df[F_PARCEL] == r[F_PARCEL]) & (df["role"] == "winegrower")][F_USER].dropna().unique()
+        mails = sorted({m for m in map(email_of, users) if m})
+        if mails:
+            return mails
+    return AUTHORITY_EMAILS
+
+def send(to, subject, body):
+    real = SEND_EMAIL and SMTP["host"]
+    if real:
+        m = EmailMessage()
+        m["From"], m["To"], m["Subject"] = SMTP["sender"], ", ".join(to), subject
+        m.set_content(body)
+        with smtplib.SMTP(SMTP["host"], SMTP["port"]) as s:
+            s.starttls()
+            if SMTP["user"]:
+                s.login(SMTP["user"], SMTP["password"])
+            s.send_message(m)
+    print("[%s] To: %s | %s\n%s\n" % ("SENT" if real else "DRY RUN", ", ".join(to), subject, body))
+
+
+
+##new record soving & email sending
+new = df[~df["processed"].eq(DONE).fillna(False).astype(bool)]
+updates = []
+for i, r in new.iterrows():
+    alert = ALERT.get(r["status_calc"], "NONE")
+    changed = pd.notna(r["prev_status"]) and r["prev_status"] != r["status_calc"]
+    if alert != "NONE" or changed:
+        p = r[F_PARCEL]
+        a = alk.loc[p] if p in alk.index else None
+        flags = ([] if a is not None else ["NOT_IN_ALKIS"]) + \
+                ([] if str(r[F_USE]).startswith("Rebfläche") else ["LANDUSE_NOT_VINEYARD"])
+        body = ("Parcel: %s\nLocation: %s %s, %s\nStatus: %s -> %s\nAlert: %s\nCheck: %s\n"
+                "Reported by: %s (%s) on %s\nNote: %s"
+                % (p, a["gemarkung"] if a is not None else "-", a["lagebeztxt"] if a is not None else "",
+                   r["gemarkung"], r["prev_status"] if pd.notna(r["prev_status"]) else "(first report)",
+                   r["status_calc"], alert, ", ".join(flags) or "OK",
+                   r[F_USER], r["role"], r[F_DATE], r["note"] if pd.notna(r["note"]) else ""))
+        send(recipients(r), "[%s] Parcel %s: status %s" % (alert if alert != "NONE" else "STATUS CHANGE", p, r["status_calc"]), body)
+    updates.append({"attributes": {layer.properties.objectIdField: int(r["objectid"]), "processed": DONE, "alert": alert}})
+
+print(len(new), "new records,", len(updates), "to mark as processed")
+if WRITE_BACK and updates:
+    res = layer.edit_features(updates=updates)
+    print(sum(x["success"] for x in res["updateResults"]), "records written back")
